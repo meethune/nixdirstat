@@ -565,6 +565,14 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
+    fn expected_color(category: FileCategory) -> Color {
+        if is_color_enabled() {
+            category_color(category)
+        } else {
+            no_color_fallback(category)
+        }
+    }
+
     // --- New HalfBlock rendering tests ---
 
     #[test]
@@ -582,19 +590,19 @@ mod tests {
     fn treemap_uses_category_colors_not_extension_hash() {
         let root = make_dir("root", 100, vec![make_file("a.rs", 100, Some("rs"))]);
         let buf = render_treemap(&root, 40, 10);
-        let code_color = crate::ui::colors::category_color(FileCategory::Code);
+        let code_color = expected_color(FileCategory::Code);
         let has_code_color = buf
             .content()
             .iter()
             .any(|c| c.fg == code_color || c.bg == code_color);
-        assert!(has_code_color, "expected Okabe-Ito blue for .rs file");
+        assert!(has_code_color, "expected active palette color for .rs file");
     }
 
     #[test]
     fn treemap_edge_pixels_are_darker_than_interior() {
         let root = make_dir("root", 100, vec![make_file("a.rs", 100, Some("rs"))]);
         let buf = render_treemap(&root, 40, 10);
-        let code_color = crate::ui::colors::category_color(FileCategory::Code);
+        let code_color = expected_color(FileCategory::Code);
         // At least some cells should have colors that differ from the base category color
         // (the edge-darkened variants).
         let has_darkened = buf.content().iter().any(|c| {
@@ -655,8 +663,8 @@ mod tests {
             )],
         );
         let buf = render_treemap(&root, 40, 10);
-        let code_color = crate::ui::colors::category_color(FileCategory::Code);
-        let archive_color = crate::ui::colors::category_color(FileCategory::Archive);
+        let code_color = expected_color(FileCategory::Code);
+        let archive_color = expected_color(FileCategory::Archive);
         let has_code = buf
             .content()
             .iter()
@@ -681,7 +689,7 @@ mod tests {
         );
         let buf = render_treemap(&root, 80, 24);
         let total = 80_usize * 24;
-        let code_color = crate::ui::colors::category_color(FileCategory::Code);
+        let code_color = expected_color(FileCategory::Code);
         // With HalfBlock rendering, the color appears in `fg` (not `bg`) because
         // full-block characters (█) use fg for the block colour and bg for the grid
         // background. Interior cells of the big file therefore have fg=code_color.
@@ -704,7 +712,7 @@ mod tests {
             )],
         );
         let buf = render_treemap(&root, 40, 10);
-        let code_color = crate::ui::colors::category_color(FileCategory::Code);
+        let code_color = expected_color(FileCategory::Code);
         let has_code = buf
             .content()
             .iter()
@@ -752,7 +760,7 @@ mod tests {
             ],
         );
         let buf = render_treemap(&root, 100, 10);
-        let archive_color = crate::ui::colors::category_color(FileCategory::Archive);
+        let archive_color = expected_color(FileCategory::Archive);
         // Interior cells of huge.zip get fg=archive_color.
         let has_archive = buf.content().iter().any(|c| c.fg == archive_color);
         assert!(has_archive, "dominant file should be visible");

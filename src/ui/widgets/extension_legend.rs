@@ -106,6 +106,14 @@ mod tests {
         }
     }
 
+    fn expected_color(category: FileCategory) -> Color {
+        if is_color_enabled() {
+            category_color(category)
+        } else {
+            no_color_fallback(category)
+        }
+    }
+
     fn render_legend(stats: &[ExtensionStat], total: u64, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).expect("terminal");
@@ -167,7 +175,7 @@ mod tests {
             .expect("draw");
         let buf = terminal.backend().buffer().clone();
         let py_category = FileCategory::from_extension(Some(OsStr::new("py")));
-        let py_color = category_color(py_category);
+        let py_color = expected_color(py_category);
         let has_color = buf.content().iter().any(|c| c.fg == py_color);
         assert!(has_color, "expected swatch with .py color");
     }
@@ -207,8 +215,8 @@ mod tests {
             })
             .expect("draw");
         let buf = terminal.backend().buffer().clone();
-        let code_color = crate::ui::colors::category_color(crate::types::FileCategory::Code);
+        let code_color = expected_color(FileCategory::Code);
         let has_color = buf.content().iter().any(|c| c.fg == code_color);
-        assert!(has_color, "expected Okabe-Ito blue swatch for .rs");
+        assert!(has_color, "expected active palette swatch for .rs");
     }
 }
