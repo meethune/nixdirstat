@@ -24,7 +24,7 @@ exclude = [
 
 [dependencies]
 # Filesystem scanning
-walkdir = "2.5"
+walkdir = "3.1"
 
 # SQLite storage (bundled — zero runtime dependency)
 rusqlite = { version = "0.44", features = ["bundled"] }
