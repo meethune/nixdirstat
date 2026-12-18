@@ -76,17 +76,6 @@ impl TreemapVisualization {
         }
     }
 
-    /// Create a visualization from an existing [`TreemapState`].
-    ///
-    /// Used by the compatibility [`crate::ui::widgets::treemap::TreemapWidget`]
-    /// wrapper to delegate rendering while preserving the stateful-widget API.
-    pub const fn from_state(state: TreemapState) -> Self {
-        Self {
-            state,
-            drill_depth: 0,
-        }
-    }
-
     /// Consume this visualization and return the inner [`TreemapState`].
     pub fn into_state(self) -> TreemapState {
         self.state
