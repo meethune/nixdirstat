@@ -471,7 +471,14 @@ mod tests {
             depth: 0,
         };
         let color = resolve_color(Some(OsStr::new("rs")), ColorScheme::FileType, &ctx);
-        assert_eq!(color, category_color(FileCategory::Code));
+        // NO_COLOR-aware expectation: the FileType scheme falls back to the
+        // evenly-spaced grayscale when colour output is disabled.
+        let expected = if is_color_enabled() {
+            category_color(FileCategory::Code)
+        } else {
+            no_color_fallback(FileCategory::Code)
+        };
+        assert_eq!(color, expected);
     }
 
     // --- resolve_color_mtime ---
@@ -486,10 +493,18 @@ mod tests {
             max_depth: 0,
             depth: 0,
         };
-        // Cold end of blue→white→red gradient: should have high blue, low red.
+        // Cold end of the gradient: under colour output, the blue→white→red
+        // ramp's cold end has high blue and low red; under NO_COLOR the
+        // grayscale fallback's cold end is the dark, neutral end of the ramp.
         let color = resolve_color_mtime(min, &ctx);
-        if let Color::Rgb(r, _, b) = color {
-            assert!(b > r);
+        if is_color_enabled() {
+            if let Color::Rgb(r, _, b) = color {
+                assert!(b > r);
+            }
+        } else if let Color::Rgb(r, g, b) = color {
+            assert_eq!(r, g);
+            assert_eq!(g, b);
+            assert!(r < 128, "expected dark cold end, got {r}");
         }
     }
 

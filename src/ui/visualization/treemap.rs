@@ -573,7 +573,7 @@ mod tests {
     use crate::{
         types::FileCategory,
         ui::{
-            colors::category_color,
+            colors::{category_color, is_color_enabled, no_color_fallback},
             visualization::{
                 ColorScheme, RenderParams, Visualization, VisualizationAction, VisualizationCaps,
             },
@@ -666,6 +666,14 @@ mod tests {
         assert_eq!(viz.state.highlighted_path, Some(path));
     }
 
+    fn expected_color(category: FileCategory) -> Color {
+        if is_color_enabled() {
+            category_color(category)
+        } else {
+            no_color_fallback(category)
+        }
+    }
+
     // --- Migrated rendering tests ---
 
     #[test]
@@ -683,19 +691,19 @@ mod tests {
     fn treemap_uses_category_colors_not_extension_hash() {
         let root = make_dir("root", 100, vec![make_file("a.rs", 100, Some("rs"))]);
         let buf = render_viz(&root, 40, 10);
-        let code_color = category_color(FileCategory::Code);
+        let code_color = expected_color(FileCategory::Code);
         let has_code_color = buf
             .content()
             .iter()
             .any(|c| c.fg == code_color || c.bg == code_color);
-        assert!(has_code_color, "expected Okabe-Ito blue for .rs file");
+        assert!(has_code_color, "expected active palette color for .rs file");
     }
 
     #[test]
     fn treemap_edge_pixels_are_darker_than_interior() {
         let root = make_dir("root", 100, vec![make_file("a.rs", 100, Some("rs"))]);
         let buf = render_viz(&root, 40, 10);
-        let code_color = category_color(FileCategory::Code);
+        let code_color = expected_color(FileCategory::Code);
         let has_darkened = buf.content().iter().any(|c| {
             let fg_is_variant = c.fg != code_color && c.fg != Color::Reset;
             let bg_is_variant = c.bg != code_color && c.bg != Color::Reset;
@@ -750,16 +758,25 @@ mod tests {
         let buf = render_viz(&root, 80, 24);
         let total = 80_usize * 24;
         // With cushion shading, colors are darkened variants of the base.
-        // Code = Rgb(0, 114, 178): blue-dominant (b > r and b > g).
-        // Count cells whose fg matches this blue-dominant signature.
+        // Count cells whose fg matches the active Code signature:
+        // - colour mode: Code = Rgb(0, 114, 178), blue-dominant (b > r, b > g);
+        // - NO_COLOR mode: Code = Rgb(40, 40, 40) neutral dark gray — darker
+        //   than every other category fallback (next is 62), and label text
+        //   (pure black/white) is excluded by the v > 0 guard.
         let code_count = buf
             .content()
             .iter()
-            .filter(|c| matches!(c.fg, Color::Rgb(r, g, b) if b > r && b > g && b >= 80))
+            .filter(|c| {
+                if is_color_enabled() {
+                    matches!(c.fg, Color::Rgb(r, g, b) if b > r && b > g && b >= 80)
+                } else {
+                    matches!(c.fg, Color::Rgb(v, g, b) if v == g && g == b && v > 0 && v <= 45)
+                }
+            })
             .count();
         assert!(
             code_count * 100 / total >= 60,
-            "expected ≥60% blue-dominant cells for 75% file, got {code_count}/{total}"
+            "expected ≥60% Code-colored cells for 75% file, got {code_count}/{total}"
         );
     }
 
@@ -778,8 +795,8 @@ mod tests {
             )],
         );
         let buf = render_viz(&root, 40, 10);
-        let code_color = category_color(FileCategory::Code);
-        let archive_color = category_color(FileCategory::Archive);
+        let code_color = expected_color(FileCategory::Code);
+        let archive_color = expected_color(FileCategory::Archive);
         let has_code = buf
             .content()
             .iter()
@@ -812,7 +829,7 @@ mod tests {
             )],
         );
         let buf = render_viz(&root, 40, 10);
-        let code_color = category_color(FileCategory::Code);
+        let code_color = expected_color(FileCategory::Code);
         let has_code = buf
             .content()
             .iter()
