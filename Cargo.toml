@@ -27,7 +27,7 @@ exclude = [
 walkdir = "2.5"
 
 # SQLite storage (bundled — zero runtime dependency)
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # TUI framework
 ratatui = "0.30"
@@ -66,7 +66,7 @@ tempfile = "3"
 dua-core = { version = "7.0", optional = true }
 
 # Optional: jemalloc for musl builds
-tikv-jemallocator = { version = "0.6", optional = true }
+tikv-jemallocator = { version = "0.8", optional = true }
 tui-tree-widget = "0.24"
 unicode-width = "0.2"
 
@@ -78,7 +78,7 @@ sys-locale = "0.3"
 criterion = { version = "0.8", features = ["html_reports"] }
 proptest = "1"
 test-case = "3"
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
 
 [[bench]]
