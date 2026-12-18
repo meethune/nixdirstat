@@ -7,7 +7,8 @@
 //!
 //! - [`PixelGrid::new`] — create a grid sized in terminal cell dimensions.
 //! - [`PixelGrid::fill_rect`] — paint a rectangle in pixel coordinates.
-//! - [`PixelGrid::darken_edges`] — apply a vignette to a pixel rectangle.
+//! - [`PixelGrid::darken_edges`] — apply a fixed vignette to a pixel rectangle.
+//! - [`PixelGrid::darken_edges_adaptive`] — apply an adaptive vignette with variable ring counts.
 //! - [`PixelGrid::flush_to_buffer`] — render the grid into a ratatui [`Buffer`].
 
 use ratatui::{
@@ -17,6 +18,17 @@ use ratatui::{
 };
 
 use crate::ui::colors::darken;
+
+/// Configuration for [`PixelGrid::darken_edges_adaptive`].
+#[derive(Debug, Clone, Copy)]
+pub struct VignetteConfig {
+    /// Number of darkening rings from the outside in.
+    pub outer_rings: u16,
+    /// Number of additional darkening rings continuing inward.
+    pub inner_rings: u16,
+    /// Minimum pixel dimension required before any darkening is applied.
+    pub min_size: u16,
+}
 
 /// A pixel grid that provides 2× vertical resolution via Unicode half-block
 /// characters.
@@ -139,6 +151,108 @@ impl PixelGrid {
             // Checked: x < pw <= u16::MAX so x + 1 <= u16::MAX.
             // x_end >= x + 6 so x_end - 1 >= 5; similarly for y.
             self.apply_ring(x + 1, y + 1, x_end - 1, y_end - 1, 0.15);
+        }
+    }
+
+    /// Apply an adaptive darkening vignette with configurable ring counts.
+    ///
+    /// Applies darkening to a pixel rectangle with independent control over the
+    /// number of outer and inner rings. The method has a minimum size gate: if
+    /// `min(w, h) < cfg.min_size`, no darkening is applied.
+    ///
+    /// # Parameters
+    ///
+    /// - `x`, `y`, `w`, `h` — rectangle in pixel space (clamped to grid bounds).
+    /// - `cfg` — vignette configuration (ring counts and minimum size gate).
+    ///
+    /// Darkening amounts per ring index: `[0.30, 0.15, 0.08, ...]`.
+    pub fn darken_edges_adaptive(&mut self, x: u16, y: u16, w: u16, h: u16, cfg: VignetteConfig) {
+        let Some((mut x0, mut y0, mut xe, mut ye)) = self.clamp_rect(x, y, w, h) else {
+            return;
+        };
+
+        // Gate on minimum size.
+        let actual_w = xe - x0;
+        let actual_h = ye - y0;
+        if actual_w < cfg.min_size || actual_h < cfg.min_size {
+            return;
+        }
+
+        // Darkening amounts indexed by ring number.
+        let amounts = [0.30, 0.15, 0.08];
+        let total_rings = cfg.outer_rings.saturating_add(cfg.inner_rings);
+
+        // Apply rings from outside inward.
+        for ring_idx in 0..total_rings {
+            if x0 >= xe || y0 >= ye {
+                break;
+            }
+            let amount = amounts.get(usize::from(ring_idx)).copied().unwrap_or(0.08);
+            self.apply_ring(x0, y0, xe, ye, amount);
+
+            // Shrink inward.
+            x0 = x0.saturating_add(1);
+            y0 = y0.saturating_add(1);
+            xe = xe.saturating_sub(1);
+            ye = ye.saturating_sub(1);
+        }
+    }
+
+    /// Paint a rectangle with cushion shading — a smooth 2D gradient that is
+    /// brightest at the centre and darkest at the edges, creating a 3D "pillow"
+    /// effect.
+    ///
+    /// `intensity` controls how strong the shading is: 0.0 = flat (no shading),
+    /// 1.0 = maximum shading (edges go fully dark). Values around 0.4–0.6
+    /// produce the classic WinDirStat/SequoiaView look.
+    ///
+    /// Coordinates are in pixel space and are clamped to the grid bounds.
+    pub fn fill_rect_cushion(
+        &mut self,
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+        color: Color,
+        intensity: f32,
+    ) {
+        let Some((x, y, x_end, y_end)) = self.clamp_rect(x, y, w, h) else {
+            return;
+        };
+        let Color::Rgb(cr, cg, cb) = color else {
+            self.fill_rect(x, y, x_end - x, y_end - y, color);
+            return;
+        };
+
+        let actual_w = x_end - x;
+        let actual_h = y_end - y;
+        if actual_w == 0 || actual_h == 0 {
+            return;
+        }
+
+        let half_w = f32::from(actual_w) / 2.0;
+        let half_h = f32::from(actual_h) / 2.0;
+
+        for py in y..y_end {
+            let row_base = usize::from(py) * usize::from(self.width);
+            let dy = (f32::from(py - y) + 0.5 - half_h) / half_h;
+            let dy2 = dy * dy;
+            for px in x..x_end {
+                let dx = (f32::from(px - x) + 0.5 - half_w) / half_w;
+                // Squared distance from centre, normalised to [0, 1] at corners.
+                let dist2 = dx.mul_add(dx, dy2).min(1.0);
+                // Cosine-like falloff: bright centre, dark edges.
+                let factor = intensity.mul_add(-dist2, 1.0);
+                // Verified false positive: factor ∈ [1-intensity, 1] and channels ∈ [0,255],
+                // so products are in [0, 255]. Clamping ensures no sign loss.
+                #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                let pr = (f32::from(cr) * factor).clamp(0.0, 255.0) as u8;
+                #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                let pg = (f32::from(cg) * factor).clamp(0.0, 255.0) as u8;
+                #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                let pb = (f32::from(cb) * factor).clamp(0.0, 255.0) as u8;
+                self.pixels[row_base + usize::from(px)] = Color::Rgb(pr, pg, pb);
+            }
         }
     }
 
@@ -363,6 +477,78 @@ mod tests {
         grid.darken_edges(0, 0, 0, 5);
         grid.darken_edges(0, 0, 5, 0);
         assert_eq!(get_pixel(&grid, 0, 0), before);
+    }
+
+    // --- darken_edges_adaptive ---
+
+    #[test]
+    fn darken_edges_adaptive_three_outer_rings() {
+        let red = Color::Rgb(200, 100, 50);
+        let mut grid = PixelGrid::new(20, 10, Color::Reset);
+        grid.fill_rect(0, 0, 20, 20, red);
+        grid.darken_edges_adaptive(
+            0,
+            0,
+            20,
+            20,
+            VignetteConfig {
+                outer_rings: 3,
+                inner_rings: 0,
+                min_size: 6,
+            },
+        );
+        // Ring 0 (outermost): 30% darker
+        assert_eq!(get_pixel(&grid, 0, 0), Color::Rgb(140, 70, 35));
+        // Ring 1: 15% darker than original
+        assert_eq!(get_pixel(&grid, 1, 1), darken(red, 0.15));
+        // Ring 2: 8% darker than original
+        assert_eq!(get_pixel(&grid, 2, 2), darken(red, 0.08));
+        // Interior: unchanged
+        assert_eq!(get_pixel(&grid, 5, 5), red);
+    }
+
+    #[test]
+    fn darken_edges_adaptive_below_min_size_is_noop() {
+        let red = Color::Rgb(200, 100, 50);
+        let mut grid = PixelGrid::new(5, 3, Color::Reset);
+        grid.fill_rect(0, 0, 4, 4, red);
+        grid.darken_edges_adaptive(
+            0,
+            0,
+            4,
+            4,
+            VignetteConfig {
+                outer_rings: 1,
+                inner_rings: 0,
+                min_size: 6,
+            },
+        );
+        // 4 < min_size 6 → no darkening applied
+        assert_eq!(get_pixel(&grid, 0, 0), red);
+    }
+
+    #[test]
+    fn darken_edges_adaptive_with_inner_rings() {
+        let red = Color::Rgb(200, 100, 50);
+        let mut grid = PixelGrid::new(20, 10, Color::Reset);
+        grid.fill_rect(0, 0, 20, 20, red);
+        grid.darken_edges_adaptive(
+            0,
+            0,
+            20,
+            20,
+            VignetteConfig {
+                outer_rings: 1,
+                inner_rings: 2,
+                min_size: 6,
+            },
+        );
+        // Outer ring: 30%
+        assert_eq!(get_pixel(&grid, 0, 0), darken(red, 0.30));
+        // Inner ring 1: 15%
+        assert_eq!(get_pixel(&grid, 1, 1), darken(red, 0.15));
+        // Inner ring 2: 8%
+        assert_eq!(get_pixel(&grid, 2, 2), darken(red, 0.08));
     }
 
     // --- proptest ---

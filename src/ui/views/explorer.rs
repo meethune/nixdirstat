@@ -25,10 +25,11 @@ use ratatui::{
 use crate::ui::{
     app::{ExplorerState, PanelFocus},
     tree::find_node,
+    visualization::{ColorScheme, RenderParams, VisualizationCaps},
     widgets::{
         dir_tree::{TreeDisplayOpts, render_dir_tree},
-        extension_legend::ExtensionLegendWidget,
-        treemap::TreemapWidget,
+        extension_legend::{ExtensionLegendWidget, LegendContent},
+        treemap::CellLayout,
     },
 };
 
@@ -78,7 +79,7 @@ pub fn render_explorer(frame: &mut Frame<'_>, state: &mut ExplorerState, area: R
         .split(inner);
 
     render_top_panels(frame, state, vertical[0], focus);
-    render_treemap_section(frame, state, vertical[1], focus);
+    render_visualization_section(frame, state, vertical[1], focus, area);
 
     if state.show_info() {
         render_info_popup(frame, state, inner);
@@ -206,22 +207,53 @@ fn render_top_panels(
         .border_style(Style::default().fg(panel_border_color(focus, PanelFocus::Legend)));
     let legend_inner = legend_block.inner(cols[1]);
     frame.render_widget(legend_block, cols[1]);
-    frame.render_widget(
-        ExtensionLegendWidget {
+
+    let color_scheme = state.color_scheme();
+    let legend_content = match color_scheme {
+        ColorScheme::FileType => LegendContent::Extensions {
             stats: state.extension_stats(),
             total_size,
             scroll_offset: state.legend_scroll(),
+        },
+        ColorScheme::Mtime => {
+            let (label_min, label_max) = state.time_range().map_or_else(
+                || ("---".to_owned(), "---".to_owned()),
+                |tr| (format_mtime(tr.min), format_mtime(tr.max)),
+            );
+            LegendContent::Gradient {
+                scheme: ColorScheme::Mtime,
+                label_min,
+                label_max,
+            }
+        },
+        ColorScheme::Depth => LegendContent::Gradient {
+            scheme: ColorScheme::Depth,
+            label_min: "0".to_owned(),
+            label_max: state.max_depth().to_string(),
+        },
+    };
+    frame.render_widget(
+        ExtensionLegendWidget {
+            content: legend_content,
         },
         legend_inner,
     );
 }
 
-/// Render the treemap section: border, breadcrumb bar, treemap content, and status bar.
-fn render_treemap_section(
+/// Render the visualization section: border, breadcrumb bar, visualization content, and status bar.
+///
+/// When the terminal meets the overview+detail threshold (≥200×50), the content area is split
+/// 30/70: an "Overview" treemap on the left shows the full scan root, and the right panel shows
+/// the zoomed detail view. Below that threshold the single visualization renders as before.
+///
+/// `frame_area` is the full effective terminal area (from `render_explorer`) used to evaluate the
+/// overview+detail threshold — `area` alone is smaller due to layout overhead.
+fn render_visualization_section(
     frame: &mut Frame<'_>,
     state: &mut ExplorerState,
     area: Rect,
     focus: PanelFocus,
+    frame_area: Rect,
 ) {
     let treemap_block = Block::default()
         .borders(Borders::ALL)
@@ -230,25 +262,82 @@ fn render_treemap_section(
     let inner = treemap_block.inner(area);
     frame.render_widget(treemap_block, area);
 
-    let sel_cell = {
-        let ts = state.treemap_state();
-        ts.selected_index
-            .and_then(|i| ts.layout.cells.get(i).cloned())
-    };
-
     let (bc_area, content_area, st_area) = split_treemap_inner(inner);
 
     if let Some(a) = bc_area {
         render_breadcrumb_bar(frame, state, a);
     }
 
+    // Extract values needed before the split borrow.
+    let color_scheme = state.color_scheme();
     let treemap_root = state.treemap_root().to_vec();
-    let (tree, treemap_state) = state.tree_and_treemap_state_mut();
-    let tm_node = find_node(tree, &treemap_root).unwrap_or(tree);
-    frame.render_stateful_widget(TreemapWidget { root: tm_node }, content_area, treemap_state);
+    let scan_root = state.scan_root().to_path_buf();
+
+    // Compute params from the full frame area for the overview threshold decision.
+    let params = RenderParams::from_area(frame_area);
+
+    let show_overview = params.use_overview_detail() && !treemap_root.is_empty();
+    let sel_cell: Option<CellLayout> = if show_overview {
+        // Large terminal: overview (30%) + detail (70%) split.
+        state.ensure_overview();
+
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
+            .split(content_area);
+
+        // Compute render params from the actual detail area (cols[1]), not the full content area.
+        let detail_params = RenderParams::from_area(cols[1]);
+        state.set_last_render_params(detail_params.clone());
+
+        // Left panel: overview block.
+        let overview_block = Block::default().borders(Borders::ALL).title("Overview");
+        let overview_inner = overview_block.inner(cols[0]);
+        frame.render_widget(overview_block, cols[0]);
+
+        // Render overview with the full scan root and highlight the current zoom path.
+        {
+            let overview_params = RenderParams::from_area(overview_inner);
+            let (tree, overview_opt) = state.tree_and_overview_mut();
+            if let Some(overview) = overview_opt {
+                overview.set_highlight(Some(&treemap_root));
+                let buf = frame.buffer_mut();
+                overview.render(tree, overview_inner, buf, &overview_params, &color_scheme);
+            }
+        }
+
+        // Right panel: detail view at the current zoom level.
+        let (tree, viz) = state.tree_and_visualization_mut();
+        let node = find_node(tree, &treemap_root).unwrap_or(tree);
+        let buf = frame.buffer_mut();
+        viz.render(node, cols[1], buf, &detail_params, &color_scheme);
+
+        if viz.capabilities().contains(VisualizationCaps::CELL_SELECT) {
+            viz.selected_item().cloned()
+        } else {
+            None
+        }
+    } else {
+        // Normal terminal: single visualization.
+        state.drop_overview();
+
+        let render_params = RenderParams::from_area(content_area);
+        state.set_last_render_params(render_params.clone());
+
+        let (tree, viz) = state.tree_and_visualization_mut();
+        let node = find_node(tree, &treemap_root).unwrap_or(tree);
+        let buf = frame.buffer_mut();
+        viz.render(node, content_area, buf, &render_params, &color_scheme);
+
+        if viz.capabilities().contains(VisualizationCaps::CELL_SELECT) {
+            viz.selected_item().cloned()
+        } else {
+            None
+        }
+    };
 
     if let (Some(a), Some(cell)) = (st_area, sel_cell) {
-        render_treemap_status_bar(frame, &cell, state.scan_root(), state.treemap_root(), a);
+        render_treemap_status_bar(frame, &cell, &scan_root, &treemap_root, a);
     }
 }
 
@@ -352,7 +441,7 @@ fn format_mtime(mtime: std::time::SystemTime) -> String {
 /// Format: `▸ filename  |  size  |  YYYY-MM-DD  |  /full/path`
 fn render_treemap_status_bar(
     frame: &mut Frame<'_>,
-    cell: &crate::ui::widgets::treemap::CellLayout,
+    cell: &CellLayout,
     scan_root: &std::path::Path,
     treemap_root: &[String],
     area: Rect,
@@ -696,6 +785,8 @@ mod tests {
     use crate::ui::{
         app::ExplorerState,
         tree::test_fixtures::{make_dir, make_file},
+        visualization::treemap::TreemapVisualization,
+        widgets::treemap::{CellLayout, TreemapLayout},
     };
     use ratatui::{Terminal, backend::TestBackend};
     use std::path::PathBuf;
@@ -858,11 +949,10 @@ mod tests {
 
     #[test]
     fn explorer_status_bar_shows_treemap_selection() {
-        use crate::ui::widgets::treemap::{CellLayout, TreemapLayout};
         use std::time::SystemTime;
 
         let mut state = make_test_state();
-        // Inject a fake layout with one cell so the status bar has data to show.
+        // Inject a fake layout with one cell via downcast to TreemapVisualization.
         let fake_cell = CellLayout {
             rect: ratatui::layout::Rect::new(0, 0, 20, 4),
             name: "main.rs".to_owned(),
@@ -872,10 +962,15 @@ mod tests {
             mtime: SystemTime::UNIX_EPOCH,
             path: vec!["main.rs".to_owned()],
         };
-        state.treemap_state_mut().layout = TreemapLayout {
+        let viz = state
+            .visualization_mut()
+            .as_any_mut()
+            .downcast_mut::<TreemapVisualization>()
+            .expect("should be TreemapVisualization");
+        viz.state.layout = TreemapLayout {
             cells: vec![fake_cell],
         };
-        state.treemap_state_mut().selected_index = Some(0);
+        viz.state.selected_index = Some(0);
 
         let content = render_to_string(&mut state, 120, 40);
         assert!(
@@ -943,5 +1038,53 @@ mod tests {
             !content.contains("logical"),
             "expected no warning in buffer: {content:?}"
         );
+    }
+
+    #[test]
+    fn explorer_renders_overview_at_large_terminal_when_zoomed() {
+        let mut state = make_test_state();
+        state.tree_state_mut().select(vec!["src".to_owned()]);
+        state.zoom_into_selected();
+        let content = render_to_string(&mut state, 300, 80);
+        assert!(
+            content.contains("Overview"),
+            "expected 'Overview' panel when zoomed in at large terminal size"
+        );
+    }
+
+    #[test]
+    fn explorer_no_overview_at_root_zoom() {
+        let mut state = make_test_state();
+        let content = render_to_string(&mut state, 300, 80);
+        assert!(
+            !content.contains("Overview"),
+            "expected no 'Overview' at root zoom level even on large terminal"
+        );
+    }
+
+    #[test]
+    fn explorer_no_overview_at_normal_terminal() {
+        let mut state = make_test_state();
+        state.tree_state_mut().select(vec!["src".to_owned()]);
+        state.zoom_into_selected();
+        let content = render_to_string(&mut state, 120, 40);
+        assert!(
+            !content.contains("Overview"),
+            "expected no 'Overview' panel at normal terminal size"
+        );
+    }
+
+    #[test]
+    fn overview_threshold_exact_boundary_is_stable() {
+        let mut state = make_test_state();
+        state.tree_state_mut().select(vec!["src".to_owned()]);
+        state.zoom_into_selected();
+        for _ in 0..3 {
+            let content = render_to_string(&mut state, 200, 50);
+            assert!(
+                content.contains("Overview"),
+                "expected 'Overview' panel at exactly 200×50 when zoomed"
+            );
+        }
     }
 }

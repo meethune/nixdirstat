@@ -67,6 +67,7 @@ dua-core = { version = "7.0", optional = true }
 
 # Optional: jemalloc for musl builds
 tikv-jemallocator = { version = "0.8", optional = true }
+bitflags = "2"
 tui-tree-widget = "0.24"
 unicode-width = "0.2"
 
